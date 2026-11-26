@@ -223,8 +223,21 @@
   }
   @media (prefers-reduced-motion: reduce) { .oea-drawer, .oea-scrim { transition:none; } }
 .oea-flag-tag.review{background:#e0703a;color:#fff}
+.oea-was{display:block;font-size:11.5px;color:var(--ink-soft);margin-top:2px;line-height:1.3;white-space:normal}
+.oea-was b{color:var(--ink)}
+.oea-was.warn{color:var(--flag)}
 .oea-review-why{display:block;font-size:11.5px;color:var(--flag);margin-top:2px;line-height:1.3;white-space:normal}
 .oea-step-label{font-size:13px;font-weight:600;color:var(--ink-soft);margin:12px 0 6px}
+.oea-cells{width:100%;border-collapse:collapse;margin:4px 0 6px;font-size:14px}
+.oea-cells th{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;text-align:left;color:var(--ink-soft);padding:4px 4px;border-bottom:1px solid var(--line)}
+.oea-cells td{padding:3px 4px;border-bottom:1px dashed var(--line);vertical-align:top}
+.oea-cells input{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--field);color:var(--ink);font-family:inherit;font-size:14px}
+.oea-cells td:first-child{width:42%}.oea-cells td.oea-c-qty{width:70px}.oea-cells td.oea-c-unit{width:76px}.oea-cells td.oea-c-x{width:34px}
+.oea-cells .oea-left-chip{display:inline-flex;gap:4px;align-items:center;font-size:12.5px;background:var(--chip);border:1px solid var(--line);border-radius:12px;padding:2px 4px 2px 8px;margin:2px 4px 2px 0;color:var(--ink-soft)}
+.oea-cells .oea-left-chip button,.oea-left-lines button{font-size:11.5px;border:none;background:var(--accent-soft);color:var(--accent-ink);border-radius:10px;padding:1px 7px;cursor:pointer;font-family:inherit}
+.oea-left-lines{font-size:13px;color:var(--ink-soft);margin:6px 0}
+.oea-left-lines div{display:flex;gap:8px;align-items:center;margin:3px 0}
+.oea-left-lines s{text-decoration:none;opacity:.8}
 .oea-crop-stage{position:relative;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:#111;text-align:center;touch-action:none}
 #oea-crop-canvas{max-width:100%;max-height:62vh;display:block;margin:0 auto;cursor:crosshair}
 .oea-swap-link{background:none;border:0;color:var(--accent);text-decoration:underline;cursor:pointer;font-size:12.5px;padding:0;margin-left:6px}
@@ -338,6 +351,17 @@
           </div>
           <div id="oea-ocr-status" class="oea-status"></div>
           <div class="oea-step-label">3. Check the text — fix any mistakes, or type the order yourself if the photo can't be read. Then press Read orders.</div>
+          <div id="oea-cells-wrap" style="display:none;">
+            <label class="oea-field-label" style="margin-top:4px;">Items and quantities <span class="oea-field-hint">— the tool split each line into cells; fix any cell. What it left out is shown in the last column and at the bottom — press "add back" to put it in again.</span></label>
+            <table class="oea-cells"><thead><tr><th>Item</th><th>Qty</th><th>Unit</th><th>Left out</th><th></th></tr></thead><tbody id="oea-cells-body"></tbody></table>
+            <div class="oea-left-lines" id="oea-cells-left"></div>
+            <div class="oea-actions" style="margin-top:4px;">
+              <button class="oea-btn tiny ghost" id="oea-cells-add" type="button">+ Add a line</button>
+              <button class="oea-btn tiny ghost" id="oea-cells-off" type="button">Show the plain text instead</button>
+            </div>
+          </div>
+          <div class="oea-actions" id="oea-cells-on-row" style="margin:0 0 6px;"><button class="oea-btn tiny ghost" id="oea-cells-on" type="button">Arrange into item / qty cells</button></div>
+          <label class="oea-field-label" for="oea-photo-text" id="oea-photo-text-label">Order text</label>
           <textarea id="oea-photo-text" style="min-height:150px;width:100%;box-sizing:border-box;font-size:15px;" placeholder="The text from the photo appears here. You can also type the order here."></textarea>
         </div>
       </div>
@@ -597,8 +621,8 @@
   let mode = 'text';
   let photoBase64 = null, photoMediaType = null;
   // ---- Tool version. Bump this on every released change so copies can be compared. ----
-  const TOOL_VERSION = 'v5.9';
-  const TOOL_VERSION_DATE = '2026-11-16';
+  const TOOL_VERSION = 'v5.11.1';
+  const TOOL_VERSION_DATE = '2026-11-26';
 
   const $ = id => document.getElementById(id);
 
@@ -1417,11 +1441,136 @@
       return out;
     }).join('\n');
   }
+  // ---------- photo of a printed bill / order list: split each line into item, qty and unit cells ----------
+  // "1 WELD MESH GI HVY 1*1 3FEET (27%27%*2.2) 10.000 ROL" -> item "WELD MESH GI HVY 1*1 3FEET (27*27*2.2)",
+  // qty 10, unit roll; the row number "1" is left out (kept, so it can be added back).
+  const BILL_UNITS = { nos: 'nos', no: 'nos', nod: 'nos', pcs: 'pc', pc: 'pc', piece: 'pc', pieces: 'pc', rol: 'roll', roll: 'roll', rolls: 'roll', rl: 'roll', kg: 'kg', kgs: 'kg', bdl: 'bundle', bundle: 'bundle', bundles: 'bundle', box: 'box', boxes: 'box', bag: 'bag', bags: 'bag', coil: 'coil', coils: 'coil', sht: 'sheet', sheet: 'sheet', sheets: 'sheet', set: 'set', sets: 'set', mtr: 'mtr', mtrs: 'mtr' };
+  const BILL_HEAD = /^(?:#|sl\.?|s\.?\s?no\.?|no\.?)?\s*(?:particulars|description|item(?:s| name)?|qty|quantity|rate|amount|unit|hsn|sl\.?\s?no\.?|s\.?\s?no\.?|uom|\W)+$/i;
+  function fixOcrBits(x) {
+    return x.replace(/[\u2018\u2019`´°º]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/(\d)"(?=[\s)(]|$)/g, "$1'")   // a bill's 5` often comes out as 5"
+      .replace(/(\d)\s*%\s*\*?\s*(?=\d)/g, '$1*').replace(/(\d)%(?=\s*[)*x])/g, '$1')      // "27%27%*2.2" -> "27*27*2.2"
+      .replace(/\s+/g, ' ').trim();
+  }
+  function splitBillLine(raw) {
+    const left = [];
+    let x = fixOcrBits(raw);
+    if (!x) return null;
+    if (BILL_HEAD.test(x) || /\b(?:particulars|description)\b/i.test(x) && !/\d\s*(?:mm|g|ft|\*|x)/i.test(x)) return { head: true, raw };
+    let m = x.match(/^(#|\d{1,3}[.)]?)\s+(?=[a-z(])/i);                       // row number at the start
+    if (m) { left.push(m[1]); x = x.slice(m[0].length); }
+    // the last "number unit" on the line is the quantity; numbers after it (rate, amount) are left out
+    const re = /(\d+(?:[.,]\d+)?)\s*([a-z]{2,7})\.?(?![a-z])/gi;
+    let q = null, mm;
+    while ((mm = re.exec(x))) { const u = BILL_UNITS[mm[2].toLowerCase()]; if (u && !/[*x\/-]$/i.test(x.slice(0, mm.index).trim())) q = { at: mm.index, len: mm[0].length, n: mm[1], u }; }
+    // a "18.500KG" inside the name, followed by the real quantity, is part of the item: only the LAST unit counts,
+    // and only when nothing but numbers follows it
+    if (q) {
+      const after = x.slice(q.at + q.len).trim();
+      if (after && !/^[\d.,\s]+$/.test(after)) q = null;
+      else { if (after) left.push(after); x = x.slice(0, q.at).trim(); }
+    }
+    if (!q) {                                                                  // "... 30.000" with no unit
+      const t = x.match(/\s(\d+(?:[.,]\d+)?)\s*$/);
+      if (t && /[.,]\d{2,3}$/.test(t[1])) { q = { n: t[1], u: '' }; x = x.slice(0, t.index).trim(); }
+    }
+    const qty = q ? String(parseFloat(q.n.replace(',', '.'))) : '';
+    return { item: x.replace(/\s*[-:=|]\s*$/, ''), qty, unit: q ? q.u : '', left };
+  }
+  // A bill writes the size twice: "WELD MESH GI HVY 1/2*1/2-5' (17*17*2MM)". The bracket is the mm size the Master
+  // List uses, so "17x17x2mm 5ft" is tried; it is used only when it reads as exactly one item and the bill's own
+  // wording does not. The bill wording is then kept in "Left out" with a button to use it instead.
+  function billItemGuess(item, P) {
+    const t = item.toLowerCase().replace(/\*/g, 'x');
+    const sp = [...t.matchAll(/\(?\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*(?:mm)?\s*\)?/g)].pop();
+    if (!sp) return '';
+    const mm = `${sp[1]}x${sp[2]}x${sp[3]}mm`;
+    const sheet = t.match(/\(?\s*12\s*x\s*([3-8])(?!\d|\.\d)/);
+    const len = t.replace(sp[0], ' ').match(/(?:^|[\s-])(\d)\s*(?:feet|ft|f|')(?![a-z])/);
+    const lite = /\b(?:lt|lite|light)\b/.test(t) ? ' lite' : '';
+    const fam = /chain\s*link|\bgic?\s*ch\b/.test(t) ? 'gi chain link ' : '';
+    const guess = sheet ? `${mm} 12x${sheet[1]}` : len ? `${fam}${mm} ${len[1]}ft${lite}` : '';
+    if (!guess) return '';
+    const hits = s => { try { return P.matchSpec(P.extractQty(P.normText(s)).specText).hits.length; } catch (e) { return 0; } };
+    return hits(guess) === 1 && hits(item) !== 1 ? guess : '';
+  }
+  // a bill shape: at least two lines that end in "number unit"
+  const looksLikeBill = text => String(text || '').split('\n').map(splitBillLine).filter(r => r && !r.head && r.qty && r.unit).length >= 2;
+  let cellRows = null, cellLeftLines = [];
+  function cellsToText() {
+    return cellRows.filter(r => r.item.trim() || r.qty.trim()).map(r => r.item.trim() + (r.qty.trim() ? ' - ' + r.qty.trim() + (r.unit.trim() ? ' ' + r.unit.trim() : '') : '')).join('\n');
+  }
+  function syncCellsToText() { $('oea-photo-text').value = cellsToText(); }
+  function drawCells() {
+    const body = $('oea-cells-body'); body.innerHTML = '';
+    cellRows.forEach((r, i) => {
+      const tr = document.createElement('tr');
+      const cell = (cls, field, ph) => { const td = document.createElement('td'); if (cls) td.className = cls; const inp = document.createElement('input'); inp.value = r[field]; inp.placeholder = ph; inp.setAttribute('aria-label', ph);
+        inp.addEventListener('input', () => { r[field] = inp.value; syncCellsToText(); }); td.appendChild(inp); tr.appendChild(td); };
+      cell('', 'item', 'Item'); cell('oea-c-qty', 'qty', 'Qty'); cell('oea-c-unit', 'unit', 'Unit');
+      const lt = document.createElement('td');
+      if (r.orig) {
+        const chip = document.createElement('span'); chip.className = 'oea-left-chip'; chip.appendChild(document.createTextNode('bill: ' + r.orig));
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = 'use this instead'; b.title = 'Put the bill\u2019s own wording back in the Item cell';
+        b.onclick = () => { const was = r.item; r.item = r.orig; r.orig = was; drawCells(); syncCellsToText(); };
+        chip.appendChild(b); lt.appendChild(chip);
+      }
+      r.left.forEach((bit, k) => {
+        const chip = document.createElement('span'); chip.className = 'oea-left-chip'; chip.appendChild(document.createTextNode(bit));
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = 'add back'; b.title = 'Put this back at the end of the item';
+        b.onclick = () => { r.item = (r.item + ' ' + bit).trim(); r.left.splice(k, 1); drawCells(); syncCellsToText(); };
+        chip.appendChild(b); lt.appendChild(chip);
+      });
+      tr.appendChild(lt);
+      const xt = document.createElement('td'); xt.className = 'oea-c-x'; const xb = document.createElement('button'); xb.type = 'button'; xb.className = 'oea-btn tiny ghost'; xb.textContent = '×'; xb.title = 'Leave this line out';
+      xb.onclick = () => { const gone = cellRows.splice(i, 1)[0]; cellLeftLines.push([...gone.left, gone.item, gone.qty, gone.unit].filter(Boolean).join(' ')); drawCells(); syncCellsToText(); };
+      xt.appendChild(xb); tr.appendChild(xt);
+      body.appendChild(tr);
+    });
+    const ll = $('oea-cells-left'); ll.innerHTML = '';
+    if (cellLeftLines.length) {
+      const h = document.createElement('div'); h.innerHTML = '<b>Lines left out</b> (headings and lines with no item):'; ll.appendChild(h);
+      cellLeftLines.forEach((line, k) => {
+        const d = document.createElement('div'); const t = document.createElement('s'); t.textContent = line; d.appendChild(t);
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = 'add back';
+        b.onclick = () => { cellLeftLines.splice(k, 1); const r = splitBillLine(line); cellRows.push(r && !r.head ? r : { item: line, qty: '', unit: '', left: [] }); drawCells(); syncCellsToText(); };
+        d.appendChild(b); ll.appendChild(d);
+      });
+    }
+  }
+  function showCells(on) {
+    $('oea-cells-wrap').style.display = on ? '' : 'none';
+    $('oea-cells-on-row').style.display = on ? 'none' : '';
+    $('oea-photo-text').style.display = on ? 'none' : '';
+    $('oea-photo-text-label').style.display = on ? 'none' : '';
+    if (!on) cellRows = null;
+  }
+  function arrangeCells() {
+    const text = $('oea-photo-text').value;
+    cellRows = []; cellLeftLines = [];
+    text.split('\n').forEach(l => {
+      if (!l.trim()) return;
+      const r = splitBillLine(l);
+      if (!r) return;
+      if (r.head) cellLeftLines.push(l.trim());
+      else if (!(r.item.match(/[a-z0-9]/gi) || []).length) cellLeftLines.push(l.trim());
+      else cellRows.push(r);
+    });
+    let P = null; try { P = OEA_READER.createParser(master); } catch (e) {}
+    if (P) cellRows.forEach(r => { const g = billItemGuess(r.item, P); if (g) { r.orig = r.item; r.item = g; } });
+    if (!cellRows.length) cellRows.push({ item: '', qty: '', unit: '', left: [] });
+    showCells(true); drawCells(); syncCellsToText();
+  }
+  // after the photo is read: a printed bill goes straight into cells; handwriting stays as plain text
+  function afterPhotoText() { if (looksLikeBill($('oea-photo-text').value)) arrangeCells(); else showCells(false); }
+  $('oea-cells-on').addEventListener('click', arrangeCells);
+  $('oea-cells-off').addEventListener('click', () => { syncCellsToText(); showCells(false); });
+  $('oea-cells-add').addEventListener('click', () => { cellRows.push({ item: '', qty: '', unit: '', left: [] }); drawCells(); const ins = $('oea-cells-body').querySelectorAll('tr:last-child input'); if (ins[0]) ins[0].focus(); });
+
   let advTexts = null;      // {rows, google} - both layouts, so the user can switch
   function showAdvText(which) {
     if (!advTexts) return;
     $('oea-photo-text').value = tidyOcrText(which === 'google' ? advTexts.google : advTexts.rows);
-    advTexts.shown = which;
+    advTexts.shown = which; afterPhotoText();
   }
   $('oea-adv-btn').addEventListener('click', async () => {
     if (!photoSrc) return;
@@ -1461,7 +1610,7 @@
       const w = await getOcrWorker();
       const r = await w.recognize(prepareForOcr());
       const text = tidyOcrText(r && r.data ? r.data.text : '');
-      $('oea-photo-text').value = text;
+      $('oea-photo-text').value = text; afterPhotoText();
       const conf = r && r.data && typeof r.data.confidence === 'number' ? Math.round(r.data.confidence) : null;
       if (!text) { st.textContent = 'No text could be read from this photo. Type the order in the box below.'; st.className = 'oea-status err'; }
       else if (conf != null && conf < 60) { st.textContent = `Text read, but the photo was hard to read (${conf}% sure) — check every line carefully, or type it.`; st.className = 'oea-status err'; }
@@ -2370,7 +2519,7 @@
         if (routeInput) currentBlock.route = routeInput.value;
       } else if (tr.classList.contains('oea-item-row')) {
         if (!currentBlock) return;
-        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', reviewWhy: tr.dataset.reviewWhy || '' };
+        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', reviewWhy: tr.dataset.reviewWhy || '', readAs: tr.dataset.readAs || '', wasWarn: tr.dataset.wasWarn === '1' };
         tr.querySelectorAll('input').forEach(inp => item[inp.dataset.field] = inp.value);
         currentBlock.items.push(item);
       }
@@ -2589,7 +2738,7 @@
   $('oea-clear-btn').addEventListener('click', () => {
     $('oea-text-input').value = ''; photoBase64 = null; photoSrc = null; cropBox = null;
     $('oea-file-preview').style.display='none'; $('oea-file-hint').textContent = 'Click to upload, or drag & drop a photo here';
-    $('oea-file-drop').style.display = ''; $('oea-crop-wrap').style.display = 'none'; $('oea-photo-text').value = ''; $('oea-ocr-status').textContent = '';
+    $('oea-file-drop').style.display = ''; $('oea-crop-wrap').style.display = 'none'; $('oea-photo-text').value = ''; showCells(false); $('oea-ocr-status').textContent = '';
     $('oea-photo-party-name').value = '';
     $('oea-status').textContent = '';
     hideReviewReport();
@@ -2777,7 +2926,16 @@
           }
         });
         // derived = a bracket-free spelling made from "2x2x12x5 6mm (5.5mm)"; it must never beat a product's own plain alias
-        const feats = names.map(({ n, derived }) => { const nn = normText(n); const q = extractQty(nn); return { name: n, derived, exact: q.specText, ...parseSpec(q.specText) }; });
+        // v5.11.1: a name or variant ending like a quantity ("first ms wire 1kg", "First ms wire 250") keeps that
+        // ending as part of the name; the shortened form ("first ms wire") is only a derived spelling, so it never
+        // ties with another product whose own name is exactly that
+        const feats = names.flatMap(({ n, derived }) => {
+          const nn = normText(n); const q = extractQty(nn);
+          const one = (t, d) => ({ name: n, derived: d, exact: t, ...parseSpec(t) });
+          const full = nn.replace(/\s+/g, ' ').trim();
+          if (!q.qty || !full || full === q.specText) return [one(q.specText, derived)];
+          return [one(full, derived), one(q.specText, true)];
+        });
         const words = new Set(feats.flatMap(f => f.words));
         return { p, feats, words };
       });
@@ -3682,6 +3840,42 @@
     return tr;
   }
 
+  // v5.11: a changed item name. The name typed is what goes to the Sheet / Logistics Desk, exactly as
+  // typed (never put back to the reader's name). What changes with it:
+  //  - an orange row whose new name is in the Master List turns green (as before);
+  //  - a name that is a product or variant in the Master List brings that product's weight per unit,
+  //    so the total kg follows the new item (it used to keep the old item's weight);
+  //  - a name not in the Master List keeps the old weight, marked in orange to be checked;
+  //  - the reader's name stays under the box ("changed · was: ...") so a change is easy to see;
+  //  - a block already copied is marked "not copied" again, because the copied text is now out of date.
+  function onItemNameChange(tr) {
+    if (tr.classList.contains('oea-sent')) return;
+    if (clearItemFlagIfKnown(tr, true)) refreshReviewSummary();
+    const inp = tr.querySelector('input[data-field="product"]'), w = tr.querySelector('input[data-field="weight"]');
+    const v = inp ? inp.value.trim() : '';
+    delete tr.dataset.wasWarn;
+    if (v && tr.dataset.newProduct !== '1' && normalize(v) !== normalize(tr.dataset.readAs || '')) {
+      const prod = findProductExact(v) || findProductByNameOrAlias(v);
+      if (prod) { if (w && String(prod.weight || '').trim()) w.value = prod.weight; }
+      else if (w && w.value.trim()) tr.dataset.wasWarn = '1';
+      recompute(tr);
+    }
+    paintWas(tr);
+    saveTableSoon();
+  }
+  function headerOfRow(tr) { let n = tr.previousElementSibling; while (n && !n.classList.contains('oea-route-header')) n = n.previousElementSibling; return n; }
+  function paintWas(tr) {
+    const inp = tr.querySelector('input[data-field="product"]'); if (!inp) return;
+    const cell = inp.parentElement; cell.querySelectorAll('.oea-was').forEach(x => x.remove());
+    const was = tr.dataset.readAs || '', now = inp.value.trim();
+    if (!was || !now || normalize(was) === normalize(now)) { delete tr.dataset.edited; return; }
+    tr.dataset.edited = '1';
+    const s = document.createElement('span'); s.className = 'oea-was' + (tr.dataset.wasWarn === '1' ? ' warn' : '');
+    s.innerHTML = 'changed · was: <b></b>' + (tr.dataset.wasWarn === '1' ? " — not in Item Master, the weight is still the old item's: check it" : '');
+    s.querySelector('b').textContent = was;
+    cell.appendChild(s);
+  }
+
   // an orange item row stops being orange as soon as its name is a product (or alias) in the
   // Master List - after typing the right name, or after adding the product / alias in Item Master.
   function clearItemFlagIfKnown(tr, learnWording) {
@@ -3753,6 +3947,9 @@
 
   function buildItemRow(item) {
     const tr = document.createElement('tr'); tr.className = 'oea-item-row';
+    // the name the reader gave, kept so a changed name stays visible ("was: ...") through regroup / reload
+    tr.dataset.readAs = item.readAs != null && item.readAs !== '' ? item.readAs : (item.product || '');
+    if (item.wasWarn) tr.dataset.wasWarn = '1';
     if (item.isNewProduct) { tr.classList.add('oea-flagged'); tr.dataset.newProduct = '1'; tr.dataset.rawProduct = item.rawProduct || ''; }
     if (item.kgCheck) { tr.classList.add('oea-flagged'); tr.dataset.kgCheck = '1'; }
     tr.appendChild(document.createElement('td')); tr.appendChild(document.createElement('td'));
@@ -3763,7 +3960,7 @@
       if (field === 'product' && item.isNewProduct) input.placeholder = 'Correct item name?';
       if (field === 'product' && item.isNewProduct && item.reviewWhy) input.title = 'Type the correct Master List name, then Save flagged - the code will remember this wording next time.';
       if (field === 'qty' || field === 'weight') input.addEventListener('input', () => { recompute(tr); });
-      if (field === 'product') input.addEventListener('change', () => { if (clearItemFlagIfKnown(tr, true)) refreshReviewSummary(); });
+      if (field === 'product') input.addEventListener('change', () => { onItemNameChange(tr); });
       input.addEventListener('change', scheduleAutosave);
       td.appendChild(input); tr.appendChild(td);
     });
@@ -3796,6 +3993,7 @@
     const delBtn = document.createElement('button'); delBtn.className = 'oea-btn ghost'; delBtn.textContent = 'x';
     delBtn.onclick = () => { tr.remove(); scheduleAutosave(); };
     flagTd.appendChild(delBtn); tr.appendChild(flagTd);
+    paintWas(tr);
     return tr;
   }
 
@@ -4093,7 +4291,7 @@
         if (tr.dataset.flagged === '1') current.wasFlagged = true;
       } else if (tr.classList.contains('oea-item-row')) {
         if (!current) return;
-        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', reviewWhy: tr.dataset.reviewWhy || '' };
+        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', reviewWhy: tr.dataset.reviewWhy || '', readAs: tr.dataset.readAs || '', wasWarn: tr.dataset.wasWarn === '1' };
         tr.querySelectorAll('input').forEach(inp => item[inp.dataset.field] = inp.value);
         current.items.push(item);
       }
@@ -4346,6 +4544,9 @@
   }
   function sendToLD() {
     const st = $('oea-send-status');
+    // a box still being typed in is finished first, so its change (and new weight) is what goes
+    const ae = document.activeElement;
+    if (ae && ae.closest && ae.closest('#oea-result-body') && ae.blur) ae.blur();
     const ck = sendCheck();
     if (!ck.blocks.length) { st.className = 'oea-status'; st.textContent = 'Nothing new to send - every block on screen has already been sent.'; return; }
     if (ck.problems.length) {
@@ -4377,7 +4578,10 @@
     ck.blocks.forEach(b => markSent(b.d, batch.id));
     paintSentHeaders(); saveTableSoon();
     st.className = 'oea-status';
-    st.innerHTML = `<b>Sent ${batch.lines} line${batch.lines === 1 ? '' : 's'} · ${tabs.length} tab${tabs.length === 1 ? '' : 's'} · ${kgText(batch.kg)}</b> to the Logistics Desk tray (${tabs.map(t => escapeHtml(t.tab) + ' ' + t.lines).join(', ')}). Open Logistics Desk → Add orders to check and add them.`;
+    const changed = [];
+    ck.blocks.forEach(b => b.items.forEach(it => { if (it.dataset.edited === '1') changed.push(`${b.party}: ${it.dataset.readAs} → ${(it.querySelector('input[data-field="product"]') || {}).value || ''}`); }));
+    st.innerHTML = `<b>Sent ${batch.lines} line${batch.lines === 1 ? '' : 's'} · ${tabs.length} tab${tabs.length === 1 ? '' : 's'} · ${kgText(batch.kg)}</b> to the Logistics Desk tray (${tabs.map(t => escapeHtml(t.tab) + ' ' + t.lines).join(', ')}). Open Logistics Desk → Add orders to check and add them.`
+      + (changed.length ? `<br>Sent with the item name${changed.length === 1 ? '' : 's'} you changed: ${changed.slice(0, 8).map(escapeHtml).join(' · ')}${changed.length > 8 ? ` …and ${changed.length - 8} more` : ''}` : '');
     paintTrayList();
   }
   // the batches sent from here and what Logistics Desk did with them
@@ -4420,7 +4624,7 @@
       } else if (tr.classList.contains('oea-delivery-row')) {
         cur.delivery = readDeliveryRow(tr);
       } else if (tr.classList.contains('oea-item-row')) {
-        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', reviewWhy: tr.dataset.reviewWhy || '' };
+        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', reviewWhy: tr.dataset.reviewWhy || '', readAs: tr.dataset.readAs || '', wasWarn: tr.dataset.wasWarn === '1' };
         tr.querySelectorAll('input').forEach(inp => item[inp.dataset.field] = inp.value);
         cur.items.push(item);
       }
@@ -4468,6 +4672,16 @@
   new MutationObserver(saveTableSoon).observe($('oea-result-body'), { childList: true, subtree: true, attributes: true, attributeFilter: ['data-sent', 'data-copied', 'data-new-party', 'data-needs-route', 'data-new-product', 'data-kg-check', 'data-possible-routes', 'data-flagged'] });
   $('oea-result-body').addEventListener('input', saveTableSoon);
   $('oea-result-body').addEventListener('change', saveTableSoon);
+  // v5.11: anything changed in a block that was already copied - that copy is now out of date
+  $('oea-result-body').addEventListener('change', e => {
+    const tr = e.target && e.target.closest ? e.target.closest('tr') : null;
+    if (!tr || tr.classList.contains('oea-route-header')) return;
+    const h = headerOfRow(tr);
+    if (!h || h.dataset.copied !== '1') return;
+    markHeaderUncopied(h);
+    $('oea-copy-status').style.color = 'var(--flag)';
+    $('oea-copy-status').textContent = `⚠ You changed a line under ${h.dataset.route} after copying it. Press "Copy this block" again and paste it over the old lines - the copy you already pasted still has the old text.`;
+  });
   otsSeen();
 
   loadMaster().then(() => { try { restoreWorkingTable(); } catch (e) { console.warn(e); } paintTrayList(); return syncOnOpen(); });
