@@ -246,6 +246,9 @@
 .oea-del-order.armed{background:var(--flag);color:#fff;border-color:var(--flag);font-size:12.5px;font-weight:600}
 .oea-party-cell{flex-wrap:wrap}
 .oea-party-cell .oea-review-why{flex-basis:100%;order:10}
+/* v5.12: the party's routes, always shown under its name - small but easy to spot */
+.oea-party-routes{flex-basis:100%;order:9;font-size:12px;font-weight:600;color:var(--accent);margin-top:2px;line-height:1.3;white-space:normal}
+.oea-party-routes.none{color:var(--flag);font-weight:500}
   .oea-master-link{background:none;border:0;color:var(--accent-ink);text-decoration:underline;cursor:pointer;font-size:12.5px;padding:0 0 0 8px;font-family:inherit}
   .oea-master-link:hover{color:var(--flag)}
   .oea-words-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
@@ -621,8 +624,8 @@
   let mode = 'text';
   let photoBase64 = null, photoMediaType = null;
   // ---- Tool version. Bump this on every released change so copies can be compared. ----
-  const TOOL_VERSION = 'v5.11.1';
-  const TOOL_VERSION_DATE = '2026-11-26';
+  const TOOL_VERSION = 'v5.12';
+  const TOOL_VERSION_DATE = '2026-12-01';
 
   const $ = id => document.getElementById(id);
 
@@ -1877,6 +1880,7 @@
     updateMasterCounts();
     if (currentPage === 'party') renderPartyList();
     if (currentPage === 'item') renderProductList();
+    paintAllPartyRoutes();
     scheduleDupCount();
   }
 
@@ -3443,7 +3447,7 @@
     let canonical = null, isNew = false, checkParty = '';
     if (ps.status === 'match') canonical = ps.party.name;
     else if (ps.status === 'probable') { canonical = ps.party.name; checkParty = `Typed "${r.partyText}" - only partly matches this party. Check it, then Save flagged.`; }
-    else { isNew = true; if (ps.status === 'ambiguous') checkParty = `Typed "${r.partyText}" - fits more than one: ${ps.candidates.join(' / ')}`; }
+    else { isNew = true; if (ps.status === 'ambiguous') checkParty = `Typed "${r.partyText}" - fits more than one: ${ps.candidates.map(partyWithRoutes).join(' / ')}`; }
     const items = r.items.map(i => i.status === 'ok'
       ? { raw_product: i.raw, canonical_product: i.product.name, is_new_product: false, qty: i.qty, qty_in_kg: !!i.kg }
       : { raw_product: i.read || i.raw, canonical_product: null, is_new_product: true, qty: i.qty || '', qty_in_kg: false,
@@ -3707,6 +3711,8 @@
     });
     pWrap.appendChild(del);
     pTd.appendChild(pWrap); tr.appendChild(pTd);
+    paintPartyRoutes(tr);
+    pInput.addEventListener('change', () => paintPartyRoutes(tr));
     if (flagged) {
       const routeTd = document.createElement('td'); routeTd.colSpan = 2;
       const routeSelect = document.createElement('select');
@@ -3925,6 +3931,26 @@
     if (n) regroupTable();
     return n;
   }
+  // v5.12: the routes of the party in this row, from the Master List ("Routes: Ktm, Kply").
+  // A party not in the list yet shows nothing (its "+ routes" picker is there instead).
+  function partyRoutesList(name) {
+    const p = findPartyByName(name) || findPartyByNameOrAlias(name);
+    return p ? { known: true, routes: (p.possibleRoutes || []).filter(Boolean) } : { known: false, routes: [] };
+  }
+  function paintPartyRoutes(tr) {
+    const cell = tr.querySelector('.oea-party-cell'), inp = tr.querySelector('input[data-field="party"]');
+    if (!cell || !inp) return;
+    cell.querySelectorAll('.oea-party-routes').forEach(x => x.remove());
+    const r = partyRoutesList(inp.value.trim());
+    if (!r.known) return;
+    const s = document.createElement('span');
+    s.className = 'oea-party-routes' + (r.routes.length ? '' : ' none');
+    s.textContent = r.routes.length ? 'Routes: ' + r.routes.join(', ') : 'No routes set - add them in Party Master';
+    cell.appendChild(s);
+  }
+  function paintAllPartyRoutes() { document.querySelectorAll('#oea-result-body tr.oea-party-row').forEach(paintPartyRoutes); }
+  // a party name with its routes, for messages that list parties
+  function partyWithRoutes(name) { const r = partyRoutesList(name); return r.routes.length ? `${name} (${r.routes.join(', ')})` : name; }
   function recheckItemRows() {
     let n = 0;
     document.querySelectorAll('#oea-result-body tr.oea-item-row[data-new-product="1"]').forEach(tr => { if (clearItemFlagIfKnown(tr, false)) n++; });
