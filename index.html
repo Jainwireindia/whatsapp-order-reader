@@ -39,6 +39,8 @@
   /* ---- top bar */
   .oea-topbar { position: sticky; top: 0; z-index: 30; display:flex; align-items:center; gap:14px; background: var(--bar); color: var(--bar-ink); padding: 11px 16px; }
   .oea-menu-btn { width:40px; height:40px; flex:none; display:flex; flex-direction:column; justify-content:center; gap:5px; padding:0 10px; background: var(--bar-2); border:1px solid var(--edge); border-radius:8px; cursor:pointer; }
+  /* v6.3: opened inside Logistics Desk - its own bar is shown there instead */
+  body.oea-embed .oea-topbar, body.oea-embed .oea-drawer, body.oea-embed .oea-scrim { display:none !important; }
   .oea-menu-btn span { display:block; height:2px; background: var(--bar-ink); border-radius:2px; }
   .oea-menu-btn:hover { background: var(--bar-hover); }
   .oea-menu-btn:focus-visible, .oea-nav-item:focus-visible, .oea-save-pill:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
@@ -624,7 +626,7 @@
   let mode = 'text';
   let photoBase64 = null, photoMediaType = null;
   // ---- Tool version. Bump this on every released change so copies can be compared. ----
-  const TOOL_VERSION = 'v5.12';
+  const TOOL_VERSION = 'v6.3';
   const TOOL_VERSION_DATE = '2026-12-01';
 
   const $ = id => document.getElementById(id);
@@ -4568,8 +4570,18 @@
       L.push(['', '', v('product'), v('qty'), v('weight'), v('totalwt')].join('\t')); });
     return L.join('\n');
   }
+  // v6.3: opened inside Logistics Desk (same site, ?embed=ld&co=<company>). Send hands the batch straight
+  // to Logistics Desk, which adds it at once; the tray copy stays as the safety net.
+  const EMBED = (() => { try { return new URLSearchParams(location.search).get('embed') === 'ld' && window.parent !== window && window.parent.location.origin === location.origin; } catch (e) { return false; } })();
+  const EMBED_CO = (() => { try { return new URLSearchParams(location.search).get('co') || ''; } catch (e) { return ''; } })();
+  const coKey = x => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (EMBED) document.body.classList.add('oea-embed');
+  window.otsUnsentCount = () => { try { return sendCheck().blocks.length; } catch (e) { return 0; } };
   function sendToLD() {
     const st = $('oea-send-status');
+    if (EMBED && EMBED_CO) { const loc = (getConn() || {}).location || '';
+      if (loc && coKey(loc) !== coKey(EMBED_CO)) { st.className = 'oea-status err';
+        st.innerHTML = `<b>Not sent:</b> this reader is on <b>${escapeHtml(loc)}</b> but Logistics Desk has <b>${escapeHtml(EMBED_CO)}</b> open. Switch one of them so they match.`; return; } }
     // a box still being typed in is finished first, so its change (and new weight) is what goes
     const ae = document.activeElement;
     if (ae && ae.closest && ae.closest('#oea-result-body') && ae.blur) ae.blur();
@@ -4589,7 +4601,7 @@
       return { tab: t.tab, text: t.blocks.map(ledgerText).join('\n'), lines, kg: Math.round(kg * 1000) / 1000 };
     });
     const c = getConn() || {};
-    const batch = { id: 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: Date.now(), dev: c.device || '', app: TOOL_VERSION,
+    const batch = { id: 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), at: Date.now(), dev: c.device || '', app: TOOL_VERSION, co: c.location || '',
       lines: tabs.reduce((a, t) => a + t.lines, 0), kg: Math.round(tabs.reduce((a, t) => a + t.kg, 0) * 1000) / 1000, tabs };
     // keep the tray small: a batch Logistics Desk answered more than 3 days ago goes; one it never
     // answered stays 30 days
@@ -4603,6 +4615,7 @@
     if (!back || back.lines !== batch.lines) { st.className = 'oea-status err'; st.textContent = 'The tray did not keep it - nothing was marked as sent. Try again, or use Copy this block.'; return; }
     ck.blocks.forEach(b => markSent(b.d, batch.id));
     paintSentHeaders(); saveTableSoon();
+    if (EMBED) { try { window.parent.postMessage({ type: 'ots-sent', id: batch.id }, location.origin); } catch (e) {} }
     st.className = 'oea-status';
     const changed = [];
     ck.blocks.forEach(b => b.items.forEach(it => { if (it.dataset.edited === '1') changed.push(`${b.party}: ${it.dataset.readAs} → ${(it.querySelector('input[data-field="product"]') || {}).value || ''}`); }));
