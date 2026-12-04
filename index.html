@@ -626,8 +626,8 @@
   let mode = 'text';
   let photoBase64 = null, photoMediaType = null;
   // ---- Tool version. Bump this on every released change so copies can be compared. ----
-  const TOOL_VERSION = 'v6.3';
-  const TOOL_VERSION_DATE = '2026-12-01';
+  const TOOL_VERSION = 'v6.3.1';
+  const TOOL_VERSION_DATE = '2026-12-04';
 
   const $ = id => document.getElementById(id);
 
@@ -2828,7 +2828,13 @@
       let m, last = null;
       while ((m = unitRe.exec(n))) last = { m, index: m.index };
       // several separate "-1" style quantities on one line (e.g. "black -1, green -1") = two items in one line
-      const multi = !last && sepAll.length > 1;
+      let multi = !last && sepAll.length > 1;
+      // v6.3.1: "Gi 6mmx6mmx3'x50'-2 roll, 4'x50'-2 roll" = two items, each with its own quantity and unit.
+      // Before, the last "2 roll" was taken as the one quantity and both sizes ran together into one unknown item.
+      if (last && n.includes(',')) {
+        const segs = n.split(',').map(x => x.trim()).filter(Boolean);
+        if (segs.length > 1 && !segs.some(x => /\b(?:each|per)\b/.test(x)) && segs.every(x => { const r = extractQty(x); return r.qty && !r.multi; })) { last = null; multi = true; }
+      }
       if (last) {
         const qty = last.m[1], unit = last.m[2];
         const after = n.slice(last.index + last.m[0].length);
@@ -3303,6 +3309,22 @@
                   const tt = t.trim();
                   if (/^\d+(?:\.\d+)?ft$/.test(tt) && LEN.test(first)) { return first.replace(LEN, '') + (first.match(LEN)[0].startsWith('x') ? 'x' : ' ') + tt; }
                   if (/^\d+(?:\.\d+)?x\d+(?:\.\d+)?$/.test(tt) && PAIR.test(first)) return first.replace(PAIR, m => (m.startsWith('x') ? 'x' : ' ') + tt);
+                  // v6.3.1: "Gi 6mmx6mmx3'x50'-2 roll, 4'x50'-2 roll": a part that is a size chain (4ftx50ft) swaps the same
+                  // number of sizes at the end of the first part, only when each size carries the same unit (ft for ft)
+                  const SZ = '\\d+(?:\\.\\d+)?(?:\\/\\d+)?(?:ft|mm|g|mtr|inch)?';
+                  // the reader keeps "3'x50'" as "3' 50ft" (the Master List's variants are written that way), so both
+                  // sides are first written as plain size chains: "3' 50ft" -> "3ftx50ft"
+                  const chain = t => t.replace(/(\d)(?:'|ft)\s*x?\s*(?=\d)/g, '$1ftx').replace(/(\d)'/g, '$1ft');
+                  const ttc = chain(tt), firstc = chain(first);
+                  if (new RegExp('^' + SZ + '(?:x' + SZ + ')+$').test(ttc)) {
+                    const pt = ttc.split('x'), k = pt.length;
+                    const cm = firstc.match(new RegExp('(^|[ x])((?:' + SZ + 'x){' + (k - 1) + '}' + SZ + ')\\s*$'));
+                    const unitOf = t => (t.match(/(ft|mm|g|mtr|inch)$/) || [''])[0];
+                    if (cm) {
+                      const ft = cm[2].split('x');
+                      if (ft.length === k && ft.every((t, i) => unitOf(t) === unitOf(pt[i])) && pt.some(unitOf)) return firstc.slice(0, cm.index + cm[1].length) + ttc;
+                    }
+                  }
                   // "1/2x1/2x12gx3 H-3,4-3": a part that is only a number is the next length (4ft), keeping the gauge
                   // and any word after the length (H / heavy) of the first part
                   if (/^\d+(?:\.\d+)?$/.test(tt)) {
@@ -3324,6 +3346,9 @@
                     }
                     if (toks.length > n && toks.slice(-n).every(w => /^[a-z]+$/.test(w)) && !toks.slice(-n).every(w => isGeneric(w))) return toks.slice(0, -n).join(' ') + ' ' + tt;
                   }
+                  // v6.3.1: "1/2x1/2x12x3-2 roll, 1x1x12x4-1 roll": a part that is a full item of its own (it fits exactly
+                  // one product without anything from the first part) is read as that item
+                  if (/\d/.test(tt) && tt.split(/\s+/).length > 1 || /\dx\d.*x\d/.test(tt)) { const own = matchSpec(tidySpec(tt)); if (own.hits.length === 1) return tt; }
                   return null;                                               // can't tell which piece changed: leave it for review
                 };
                 parts = segs.map((x, i) => {
