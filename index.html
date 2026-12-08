@@ -626,7 +626,7 @@
   let mode = 'text';
   let photoBase64 = null, photoMediaType = null;
   // ---- Tool version. Bump this on every released change so copies can be compared. ----
-  const TOOL_VERSION = 'v6.3.1';
+  const TOOL_VERSION = 'v6.3.2';
   const TOOL_VERSION_DATE = '2026-12-04';
 
   const $ = id => document.getElementById(id);
@@ -4696,20 +4696,41 @@
     const copied = Array.from(body.querySelectorAll('tr.oea-route-header')).filter(h => h.dataset.copied === '1').map(h => h.dataset.route);
     return { v: 1, savedAt: Date.now(), blocks, copied };
   }
-  let tableTimer = null, restoring = false;
+  let tableTimer = null, restoring = false, lastTableJson = null;
+  const tableKeyOf = v => { try { const o = typeof v === 'string' ? JSON.parse(v) : v; return o && Array.isArray(o.blocks) && o.blocks.length ? JSON.stringify([o.blocks, o.copied || []]) : null; } catch (e) { return null; } };
+  // v6.3.2: the reader can be open twice in one browser (the window inside Logistics Desk and a Chrome tab). Both
+  // share the saved Master List and working table, but each kept its own copy on screen, so routes saved in one
+  // did not show in the other until it was reloaded - and the stale one could send old routes. Now each copy
+  // follows the other: a Master List saved there is loaded here and the table re-filed (like Refresh routes),
+  // and a working table changed there (edits, Send, Clear) is shown here.
+  window.addEventListener('storage', async e => {
+    try {
+      if (e.key === LS_TS_KEY && !masterDirty) {
+        await loadMaster();
+        if ($('oea-result-body').querySelector('tr')) { const sv = restoring; restoring = true; try { regroupTable(); } finally { restoring = sv; } }
+      } else if (e.key === TABLE_KEY && tableKeyOf(e.newValue) !== lastTableJson) {
+        clearTimeout(tableTimer); lastTableJson = tableKeyOf(e.newValue);
+        const body = $('oea-result-body'); body.innerHTML = '';
+        if (e.newValue) restoreWorkingTable(); else $('oea-result-card').style.display = 'none';
+      }
+    } catch (err) { console.warn('could not follow the other reader window', err); }
+  });
   function saveTableSoon() {
     if (restoring) return;
     clearTimeout(tableTimer);
     tableTimer = setTimeout(() => {
       try {
         const snap = snapTable();
-        if (!snap.blocks.length) localStorage.removeItem(TABLE_KEY); else localStorage.setItem(TABLE_KEY, JSON.stringify(snap));
+        // v6.3.2: only a real change is written (not the same table with a new time), so two open copies don't keep re-saving each other
+        if (!snap.blocks.length) { if (lastTableJson !== null || localStorage.getItem(TABLE_KEY)) localStorage.removeItem(TABLE_KEY); lastTableJson = null; }
+        else { const key = tableKeyOf(snap); if (key !== lastTableJson) { lastTableJson = key; localStorage.setItem(TABLE_KEY, JSON.stringify(snap)); } }
       } catch (e) { console.warn('working table not kept', e); }
     }, 400);
   }
   function restoreWorkingTable() {
     const snap = lsJSON(TABLE_KEY); if (!snap || !Array.isArray(snap.blocks) || !snap.blocks.length) return;
     const body = $('oea-result-body'); if (body.querySelector('tr')) return;
+    lastTableJson = tableKeyOf(snap);
     restoring = true;
     try {
       snap.blocks.forEach(b => {
