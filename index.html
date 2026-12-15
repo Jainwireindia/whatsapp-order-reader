@@ -626,8 +626,8 @@
   let mode = 'text';
   let photoBase64 = null, photoMediaType = null;
   // ---- Tool version. Bump this on every released change so copies can be compared. ----
-  const TOOL_VERSION = 'v6.3.3';
-  const TOOL_VERSION_DATE = '2026-12-08';
+  const TOOL_VERSION = 'v6.3.4';
+  const TOOL_VERSION_DATE = '2026-12-15';
 
   const $ = id => document.getElementById(id);
 
@@ -2525,7 +2525,7 @@
         if (routeInput) currentBlock.route = routeInput.value;
       } else if (tr.classList.contains('oea-item-row')) {
         if (!currentBlock) return;
-        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', reviewWhy: tr.dataset.reviewWhy || '', readAs: tr.dataset.readAs || '', wasWarn: tr.dataset.wasWarn === '1' };
+        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', checkUnit: tr.dataset.checkUnit || '', reviewWhy: tr.dataset.reviewWhy || '', readAs: tr.dataset.readAs || '', wasWarn: tr.dataset.wasWarn === '1' };
         tr.querySelectorAll('input').forEach(inp => item[inp.dataset.field] = inp.value);
         currentBlock.items.push(item);
       }
@@ -2857,6 +2857,10 @@
       if (s && !multi) return { qty: s[2], unit: '', kg: false, specText: cleanSpec(s[1]), multi: false };
       s = n.match(/^(.*(?:\d(?:ft|mm)|\dx\d+))\s+(\d+(?:\.\d+)?)\s*$/);   // "3ft 2", "12x5 10"
       if (s && !multi) return { qty: s[2], unit: '', kg: false, specText: cleanSpec(s[1]), multi: false };
+      // v6.3.4: "Tata ayush gi ch 65x65x2.5mm 5ft x 50ft - 91mtr": metres after the dash, and no other quantity
+      // on the line, is the quantity (91 mtr). A length inside the item ("... 50mtr roll - 2") is still part of the item.
+      s = n.match(/^(.*?\S)\s*[-:=]\s*(\d+(?:\.\d+)?)mtr\s*$/);
+      if (s && !multi) return { qty: s[2], unit: 'mtr', kg: false, specText: cleanSpec(s[1]), multi: false };
       return { qty: '', unit: '', kg: false, specText: cleanSpec(n), multi };
     }
     function cleanSpec(s) {
@@ -3076,13 +3080,22 @@
       }
 
       // ---- line classification
-      const CHATTER = new Set(wl(W.chatter));
+      // v6.3.4: payment / remark words are always chat words, on top of Setup's list - "Advance recd" after an
+      // order was read as a new party with no items. A line that is exactly a known party (with its place) is still a party.
+      const BUILTIN_CHATTER = ['advance', 'adv', 'recd', 'rcvd', 'received', 'receive', 'paid', 'payment', 'balance', 'bal', 'amount', 'amt',
+        'cash', 'gpay', 'upi', 'neft', 'rtgs', 'imps', 'cheque', 'chq', 'transferred', 'credited', 'deposited'];
+      const CHATTER = new Set([...wl(W.chatter), ...BUILTIN_CHATTER]);
+      // a chat-word entry of two or more words ("advance recd", "on the way") matches when the line has those words together
+      const CHAT_PHRASES = wl(W.chatter).map(x => x.replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim()).filter(x => x.includes(' '));
+      const PAY_WORDS = new Set(BUILTIN_CHATTER), PAY_FILL = new Set(['rs', 'inr', 'rupee', 'rupees', 'only', 'done', 'by', 'via', 'through', 'on', 'delivery', 'today', 'and', 'k', 'lakh', 'thousand']);
       function classify(raw) {
         const n = normText(raw);
         if (!n) return { kind: 'blank', n };
         const words = (n.match(/[a-z]+/g) || []).filter(w => !STOP_WORDS.has(w)).map(stem).map(fixWord);
         const hasDigit = /\d/.test(n);
-        if (!hasDigit && words.length && words.some(w => CHATTER.has(w)) && words.filter(w => vocab.has(w)).length === 0) {
+        const plain = ' ' + n.replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+        const hasPhrase = CHAT_PHRASES.some(ph => plain.includes(' ' + ph + ' '));
+        if (!hasDigit && words.length && (hasPhrase || words.some(w => CHATTER.has(w))) && words.filter(w => vocab.has(w)).length === 0) {
           // "New Hardware Erattupetta": "new" is a chat word, but the line is a shop name when it has a shop word
           // (hardware, traders…), a place name, or is exactly a known party - only then is it not chatter
           const shopLike = words.some(w => !CHATTER.has(w) && (PARTY_GENERIC.has(w) || placeSet.has(skel(w))));
@@ -3091,6 +3104,9 @@
           // rather than silently becoming NEW HARDWARE ERATTUPETTA
           if (!(pm0.status === 'match' && pm0.placeMatched) && (!shopLike || pm0.status === 'match')) return { kind: 'chatter', n };
         }
+        // v6.3.4: a payment note with an amount ("Adv paid 5000", "Advance Rs 5000/- recd", "Balance 12,500 cash") -
+        // every word is a payment word, nothing in it is an item word, so it is a remark, not an item
+        if (hasDigit && words.length && words.some(w => PAY_WORDS.has(w)) && words.every(w => PAY_WORDS.has(w) || PAY_FILL.has(w) || STOP_WORDS.has(w))) return { kind: 'chatter', n };
         // A shop name that contains a number ("12D CINEMAX THRISSUR") is a party, not an item line - but
         // only when it has no quantity, matches a known party, and every number-bearing word in it is
         // part of that party's own name/alias (so a size like "1x1x12x5" can never pass as a party).
@@ -3479,8 +3495,8 @@
     else if (ps.status === 'probable') { canonical = ps.party.name; checkParty = `Typed "${r.partyText}" - only partly matches this party. Check it, then Save flagged.`; }
     else { isNew = true; if (ps.status === 'ambiguous') checkParty = `Typed "${r.partyText}" - fits more than one: ${ps.candidates.map(partyWithRoutes).join(' / ')}`; }
     const items = r.items.map(i => i.status === 'ok'
-      ? { raw_product: i.raw, canonical_product: i.product.name, is_new_product: false, qty: i.qty, qty_in_kg: !!i.kg }
-      : { raw_product: i.read || i.raw, canonical_product: null, is_new_product: true, qty: i.qty || '', qty_in_kg: false,
+      ? { raw_product: i.raw, canonical_product: i.product.name, is_new_product: false, qty: i.qty, qty_in_kg: !!i.kg, qty_in_mtr: i.unit === 'mtr' }
+      : { raw_product: i.read || i.raw, canonical_product: null, is_new_product: true, qty: i.qty || '', qty_in_kg: !!i.kg, qty_in_mtr: i.unit === 'mtr',
           review_why: `"${i.raw}": ${i.why}` + (i.candidates && i.candidates.length ? ` - could be ${i.candidates.join(' / ')}` : '') });
     return { raw_name: r.partyText, canonical, route: null, is_new: isNew, check_party: checkParty, items, delivery: r.delivery || '' };
   }
@@ -3596,6 +3612,8 @@
     const weight = tr.querySelector('input[data-field="weight"]');
     const totalWt = tr.querySelector('input[data-field="totalwt"]');
     const q = parseNum(qty.value), w = parseNum(weight.value);
+    // v6.3.4: a qty in kg ("3 kg") is already the weight
+    if (!isNaN(q) && /\bkg\b/i.test(qty.value)) { totalWt.value = String(+q.toFixed(3)); return; }
     if (!isNaN(q) && !isNaN(w)) totalWt.value = (q * w).toFixed(3).replace(/\.?0+$/,'');
   }
 
@@ -3995,7 +4013,7 @@
     const bits = [];
     if (parties) bits.push(`${parties} party name(s) need checking or a route`);
     if (items) bits.push(`${items} item(s) not in master list`);
-    if (kg) bits.push(`${kg} kg order(s) on an item without Bundle ticked — check the qty`);
+    if (kg) bits.push(`${kg} kg / metre order(s) to check — check the qty, then press qty OK`);
     deliveryAttention().forEach(t => bits.push(t));
     sum.textContent = bits.length ? bits.join(' · ') : 'Nothing needs attention.';
     sum.style.color = bits.length ? 'var(--flag)' : 'var(--ink-soft)';
@@ -4007,7 +4025,7 @@
     tr.dataset.readAs = item.readAs != null && item.readAs !== '' ? item.readAs : (item.product || '');
     if (item.wasWarn) tr.dataset.wasWarn = '1';
     if (item.isNewProduct) { tr.classList.add('oea-flagged'); tr.dataset.newProduct = '1'; tr.dataset.rawProduct = item.rawProduct || ''; }
-    if (item.kgCheck) { tr.classList.add('oea-flagged'); tr.dataset.kgCheck = '1'; }
+    if (item.kgCheck) { tr.classList.add('oea-flagged'); tr.dataset.kgCheck = '1'; if (item.checkUnit === 'mtr') tr.dataset.checkUnit = 'mtr'; }
     tr.appendChild(document.createElement('td')); tr.appendChild(document.createElement('td'));
     const fields = [['product', item.product], ['qty', item.qty], ['weight', item.weight], ['totalwt', item.totalwt || '']];
     fields.forEach(([field, val]) => {
@@ -4035,6 +4053,7 @@
     }
     if (item.isNewProduct) tr.children[2].appendChild(masterLink('item', item.rawProduct || item.product));
     else if (item.isNewProduct) flagTd.innerHTML = '<span class="oea-flag-tag">NEW ITEM</span>';
+    else if (item.kgCheck && item.checkUnit === 'mtr') flagTd.innerHTML = '<span class="oea-flag-tag" title="The order gave metres (e.g. 91mtr) and the qty box shows that number. This item\'s weight per unit is not per metre, so check the qty (rolls / pieces?) and the weight, then press qty OK.">MTR? CHECK</span>';
     else if (item.kgCheck) flagTd.innerHTML = '<span class="oea-flag-tag" title="The order gave kg, but this product has no Bundle tick and its weight is not 1 - check the qty. Ticking Bundle for this product in the Master List fixes it for next time.">KG? CHECK</span>';
     else if (item.convertedFromKg) flagTd.innerHTML = '<span class="oea-conv-tag" title="Order gave a total kg figure - converted to bundle count using the weight-per-unit already set for this item">kg→bundles</span>';
     else if (item.correctedBySignature) flagTd.innerHTML = '<span class="oea-conv-tag" title="Matched by exact dimensions - the numbers in the order text match this item and only this item">dimension match</span>';
@@ -4043,7 +4062,7 @@
       const okBtn = document.createElement('button'); okBtn.type = 'button'; okBtn.className = 'oea-btn ghost oea-kg-ok'; okBtn.textContent = 'qty OK';
       okBtn.title = 'The qty is right - clear this check (needed before sending to Logistics Desk)';
       okBtn.onclick = () => { delete tr.dataset.kgCheck; if (tr.dataset.newProduct !== '1') tr.classList.remove('oea-flagged');
-        flagTd.querySelectorAll('.oea-flag-tag').forEach(x => { if (/KG/i.test(x.textContent)) x.remove(); }); okBtn.remove(); refreshReviewSummary(); };
+        delete tr.dataset.checkUnit; flagTd.querySelectorAll('.oea-flag-tag').forEach(x => { if (/KG|MTR/i.test(x.textContent)) x.remove(); }); okBtn.remove(); refreshReviewSummary(); };
       flagTd.appendChild(okBtn);
     }
     const delBtn = document.createElement('button'); delBtn.className = 'oea-btn ghost'; delBtn.textContent = 'x';
@@ -4085,15 +4104,19 @@
         convertedFromKg = true;
       }
     }
-    // ordered in kg, but the product is neither a Bundle item nor priced per kg (weight 1): the
-    // total weight would come out as kg x weight (e.g. 50 x 25 = 1250) - flag it instead of trusting it
-    let kgCheck = false;
-    if (prodInfo && item.qty_in_kg && !prodInfo.soldByKg) {
-      const w = parseNum(prodInfo.weight);
-      if (!isNaN(w) && w !== 1) kgCheck = true;
+    // v6.3.4: a qty ordered in kg or metres keeps its unit in the Qty box ("3 kg", "91 mtr") - a bare "3" was
+    // loaded as 3 bundles (~150 kg) when the party wanted 3 kg. Bundle items still turn kg into a bundle count.
+    // Logistics Desk reads "3 kg" as 3 with unit kg. Total weight of a kg line = the kg itself (see recompute).
+    let kgCheck = false, checkUnit = '';
+    if (item.qty_in_kg && !convertedFromKg && qty) qty = qty + ' kg';
+    // metres: the weight per unit is usually per roll / piece, so the total weight needs a check
+    if (item.qty_in_mtr && qty) {
+      qty = qty + ' mtr';
+      const w = prodInfo ? parseNum(prodInfo.weight) : NaN;
+      if (prodInfo && (isNaN(w) || w !== 1)) { kgCheck = true; checkUnit = 'mtr'; }
     }
 
-    return { product: displayName, qty, weight: prodInfo ? (prodInfo.weight||'') : '', totalwt: '', isNewProduct, rawProduct, convertedFromKg, correctedBySignature, correctedByWordMatch, kgCheck, reviewWhy };
+    return { product: displayName, qty, weight: prodInfo ? (prodInfo.weight||'') : '', totalwt: '', isNewProduct, rawProduct, convertedFromKg, correctedBySignature, correctedByWordMatch, kgCheck, checkUnit, reviewWhy };
   }
 
   // same date + same party + same delivery location (or none) = the same block; with / without a location,
@@ -4184,7 +4207,7 @@
     if (mergedIntoExisting) bits.push(`⚠ ${mergedIntoExisting} merged into an existing same-date block (possible repeat entry — check it)`);
     if (flaggedParties) bits.push(`${flaggedParties} party name(s) need a route`);
     if (flaggedItems) bits.push(`${flaggedItems} item(s) not in master list`);
-    if (kgChecks) bits.push(`${kgChecks} kg order(s) on an item without Bundle ticked — check the qty`);
+    if (kgChecks) bits.push(`${kgChecks} kg / metre order(s) to check — check the qty, then press qty OK`);
     const locBits = deliveryAttention(); locBits.forEach(t => bits.push(t));
     const summary = $('oea-review-summary');
     if (summary) {
@@ -4347,7 +4370,7 @@
         if (tr.dataset.flagged === '1') current.wasFlagged = true;
       } else if (tr.classList.contains('oea-item-row')) {
         if (!current) return;
-        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', reviewWhy: tr.dataset.reviewWhy || '', readAs: tr.dataset.readAs || '', wasWarn: tr.dataset.wasWarn === '1' };
+        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', checkUnit: tr.dataset.checkUnit || '', reviewWhy: tr.dataset.reviewWhy || '', readAs: tr.dataset.readAs || '', wasWarn: tr.dataset.wasWarn === '1' };
         tr.querySelectorAll('input').forEach(inp => item[inp.dataset.field] = inp.value);
         current.items.push(item);
       }
@@ -4581,7 +4604,7 @@
       items.forEach(it => {
         const v = f => (it.querySelector(`input[data-field="${f}"]`) || {}).value || '';
         const prod = v('product').trim(), qty = v('qty').trim();
-        if (it.classList.contains('oea-flagged')) out.problems.push(`${name}: orange line "${prod || '?'}"${it.dataset.kgCheck === '1' ? ' (kg - check the qty, then press "qty OK")' : ''}`);
+        if (it.classList.contains('oea-flagged')) out.problems.push(`${name}: orange line "${prod || '?'}"${it.dataset.kgCheck === '1' ? (it.dataset.checkUnit === 'mtr' ? ' (ordered in metres - check the qty, then press "qty OK")' : ' (kg - check the qty, then press "qty OK")') : ''}`);
         else if (!prod) out.problems.push(`${name}: a line with no item name`);
         else if (!qty || isNaN(parseNum(qty)) || parseNum(qty) <= 0) out.problems.push(`${name}: "${prod}" has no qty`);
       });
@@ -4691,7 +4714,7 @@
       } else if (tr.classList.contains('oea-delivery-row')) {
         cur.delivery = readDeliveryRow(tr);
       } else if (tr.classList.contains('oea-item-row')) {
-        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', reviewWhy: tr.dataset.reviewWhy || '', readAs: tr.dataset.readAs || '', wasWarn: tr.dataset.wasWarn === '1' };
+        const item = { isNewProduct: tr.dataset.newProduct === '1', rawProduct: tr.dataset.rawProduct || '', convertedFromKg: tr.dataset.convertedFromKg === '1', correctedBySignature: tr.dataset.correctedBySignature === '1', correctedByWordMatch: tr.dataset.correctedByWordMatch === '1', kgCheck: tr.dataset.kgCheck === '1', checkUnit: tr.dataset.checkUnit || '', reviewWhy: tr.dataset.reviewWhy || '', readAs: tr.dataset.readAs || '', wasWarn: tr.dataset.wasWarn === '1' };
         tr.querySelectorAll('input').forEach(inp => item[inp.dataset.field] = inp.value);
         cur.items.push(item);
       }
