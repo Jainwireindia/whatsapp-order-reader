@@ -626,8 +626,8 @@
   let mode = 'text';
   let photoBase64 = null, photoMediaType = null;
   // ---- Tool version. Bump this on every released change so copies can be compared. ----
-  const TOOL_VERSION = 'v6.3.2';
-  const TOOL_VERSION_DATE = '2026-12-04';
+  const TOOL_VERSION = 'v6.3.3';
+  const TOOL_VERSION_DATE = '2026-12-08';
 
   const $ = id => document.getElementById(id);
 
@@ -2827,6 +2827,9 @@
       const sepAll = n.match(/[-:=]\s*\d+(?:\.\d+)?(?![\d.x\/]|mm|ft|g\b|mtr)/g) || [];
       let m, last = null;
       while ((m = unitRe.exec(n))) last = { m, index: m.index };
+      // v6.3.3: "First MS wire 1kg box-2" / "first ms wire 1kg packet-3": a kg figure with the real quantity after it
+      // ("-2", "-3") is the pack size, part of the item - not the quantity. Before, it was read as qty 1 kg.
+      if (last && last.m[2] === 'kg' && /[-:=]\s*\d+(?:\.\d+)?\s*$/.test(n.slice(last.index + last.m[0].length))) last = null;
       // several separate "-1" style quantities on one line (e.g. "black -1, green -1") = two items in one line
       let multi = !last && sepAll.length > 1;
       // v6.3.1: "Gi 6mmx6mmx3'x50'-2 roll, 4'x50'-2 roll" = two items, each with its own quantity and unit.
