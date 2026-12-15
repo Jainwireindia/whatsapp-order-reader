@@ -626,7 +626,7 @@
   let mode = 'text';
   let photoBase64 = null, photoMediaType = null;
   // ---- Tool version. Bump this on every released change so copies can be compared. ----
-  const TOOL_VERSION = 'v6.3.4';
+  const TOOL_VERSION = 'v6.3.5';
   const TOOL_VERSION_DATE = '2026-12-15';
 
   const $ = id => document.getElementById(id);
@@ -3742,7 +3742,7 @@
     pInput.addEventListener('change', scheduleAutosave);
     // an orange party row clears itself once its name is a party (or alias) in the Master List -
     // typing the right name here also remembers how the order wrote it, like item rows do
-    pInput.addEventListener('change', () => { if (tr.classList.contains('oea-flagged') && clearPartyFlagIfKnown(tr, true)) regroupTable(); });
+    pInput.addEventListener('change', () => afterTap(() => { if (tr.classList.contains('oea-flagged') && clearPartyFlagIfKnown(tr, true)) regroupTable(); }));
     const pWrap = document.createElement('div'); pWrap.className = 'oea-party-cell'; pWrap.appendChild(pInput);
     // × removes this party's whole order (date line, party line, its items). First press asks, second deletes.
     const del = document.createElement('button'); del.type = 'button'; del.className = 'oea-del-order'; del.textContent = '×';
@@ -3760,7 +3760,7 @@
     pWrap.appendChild(del);
     pTd.appendChild(pWrap); tr.appendChild(pTd);
     paintPartyRoutes(tr);
-    pInput.addEventListener('change', () => paintPartyRoutes(tr));
+    pInput.addEventListener('change', () => afterTap(() => paintPartyRoutes(tr)));
     if (flagged) {
       const routeTd = document.createElement('td'); routeTd.colSpan = 2;
       const routeSelect = document.createElement('select');
@@ -3866,7 +3866,7 @@
     const lab = document.createElement('span'); lab.className = 'oea-deliv-label'; lab.textContent = 'Delivery -';
     const inp = document.createElement('input'); inp.dataset.field = 'place'; inp.value = d.place || '';
     inp.title = 'Where this order goes - the party stays the party. Fix the spelling here if needed.';
-    inp.addEventListener('change', () => { inp.value = titlePlace(inp.value); regroupTable(); });
+    inp.addEventListener('change', () => afterTap(() => { inp.value = titlePlace(inp.value); regroupTable(); }));
     wrap.appendChild(lab); wrap.appendChild(inp);
     if (!d.flagged) { const info = document.createElement('span'); info.className = 'oea-deliv-info'; info.textContent = `→ ${d.tab} · routes ${(d.possibleRoutes || []).join(', ')}`; wrap.appendChild(info); }
     td.appendChild(wrap); tr.appendChild(td);
@@ -3999,6 +3999,15 @@
   function paintAllPartyRoutes() { document.querySelectorAll('#oea-result-body tr.oea-party-row').forEach(paintPartyRoutes); }
   // a party name with its routes, for messages that list parties
   function partyWithRoutes(name) { const r = partyRoutesList(name); return r.routes.length ? `${name} (${r.routes.join(', ')})` : name; }
+  // v6.3.5: leaving a box by tapping a button (e.g. × right after changing a name) fires 'change' between the
+  // press and the release. Anything that adds a line or re-files rows then moved the button away under the finger and
+  // the tap was lost. Such layout changes now wait until the tap is finished.
+  let tapDown = false; const tapQueue = [];
+  function afterTap(fn) { if (tapDown) tapQueue.push(fn); else fn(); }
+  function flushTaps() { tapDown = false; setTimeout(() => { while (tapQueue.length && !tapDown) { try { tapQueue.shift()(); } catch (e) { console.warn(e); } } }, 0); }
+  window.addEventListener('pointerdown', () => { tapDown = true; }, true);
+  window.addEventListener('pointerup', flushTaps, true);
+  window.addEventListener('pointercancel', flushTaps, true);
   function recheckItemRows() {
     let n = 0;
     document.querySelectorAll('#oea-result-body tr.oea-item-row[data-new-product="1"]').forEach(tr => { if (clearItemFlagIfKnown(tr, false)) n++; });
@@ -4034,7 +4043,7 @@
       if (field === 'product' && item.isNewProduct) input.placeholder = 'Correct item name?';
       if (field === 'product' && item.isNewProduct && item.reviewWhy) input.title = 'Type the correct Master List name, then Save flagged - the code will remember this wording next time.';
       if (field === 'qty' || field === 'weight') input.addEventListener('input', () => { recompute(tr); });
-      if (field === 'product') input.addEventListener('change', () => { onItemNameChange(tr); });
+      if (field === 'product') input.addEventListener('change', () => afterTap(() => onItemNameChange(tr)));
       input.addEventListener('change', scheduleAutosave);
       td.appendChild(input); tr.appendChild(td);
     });
@@ -4729,20 +4738,57 @@
   // did not show in the other until it was reloaded - and the stale one could send old routes. Now each copy
   // follows the other: a Master List saved there is loaded here and the table re-filed (like Refresh routes),
   // and a working table changed there (edits, Send, Clear) is shown here.
+  // v6.3.5: Paul 15-12 - "I can't edit the item name or delete parties, it instantly refreshes". Several copies of the
+  // reader can be open at once (a Chrome tab, the window inside Logistics Desk - which stays loaded, hidden, after
+  // ← Back - and more Logistics Desk tabs). Each redrew its table whenever another saved, so the copy being used was
+  // redrawn under the user's hands (the box being typed in lost, "Delete order?" reset), and two copies with slightly
+  // different data could keep redrawing each other. Now:
+  //  - the copy in use (this window has the focus) is never redrawn by another copy; what changed elsewhere is
+  //    taken in when the user leaves this window (blur), if this window was not changed since;
+  //  - a copy not in use never writes the shared table (it only follows), so copies can't fight;
+  //  - a Master List saved elsewhere is loaded at once, but the table is re-filed only when this window is not in use.
+  const inUse = () => { try { return document.hasFocus(); } catch (e) { return false; } };
+  let pendingTable = false, pendingRegroup = false, myEditSince = false, saveOnFocus = false;
+  // ...it writes it when the user comes back to it (e.g. a photo read that finished while they were elsewhere)
+  window.addEventListener('focus', () => { if (saveOnFocus) { saveOnFocus = false; saveTableSoon(); } });
+  function followOtherTable() {
+    pendingTable = false;
+    const v = localStorage.getItem(TABLE_KEY);
+    if (tableKeyOf(v) === lastTableJson) return;
+    clearTimeout(tableTimer); lastTableJson = tableKeyOf(v);
+    const body = $('oea-result-body'); body.innerHTML = '';
+    if (v) restoreWorkingTable(); else $('oea-result-card').style.display = 'none';
+    try { const k = tableKeyOf(snapTable()); if (k) lastTableJson = lastTableJson || k; } catch (e) {}
+  }
+  function followOtherMaster() {
+    pendingRegroup = false;
+    if ($('oea-result-body').querySelector('tr')) { const sv = restoring; restoring = true; try { regroupTable(); } finally { restoring = sv; } }
+  }
   window.addEventListener('storage', async e => {
     try {
       if (e.key === LS_TS_KEY && !masterDirty) {
         await loadMaster();
-        if ($('oea-result-body').querySelector('tr')) { const sv = restoring; restoring = true; try { regroupTable(); } finally { restoring = sv; } }
+        if (inUse()) pendingRegroup = true; else followOtherMaster();
       } else if (e.key === TABLE_KEY && tableKeyOf(e.newValue) !== lastTableJson) {
-        clearTimeout(tableTimer); lastTableJson = tableKeyOf(e.newValue);
-        const body = $('oea-result-body'); body.innerHTML = '';
-        if (e.newValue) restoreWorkingTable(); else $('oea-result-card').style.display = 'none';
+        if (inUse()) { pendingTable = true; return; }
+        followOtherTable();
       }
     } catch (err) { console.warn('could not follow the other reader window', err); }
   });
+  window.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (inUse()) return;
+      try {
+        if (pendingTable && !myEditSince) followOtherTable(); else pendingTable = false;
+        if (pendingRegroup) followOtherMaster();
+      } catch (err) { console.warn('could not follow the other reader window', err); }
+      myEditSince = false;
+    }, 300);
+  });
   function saveTableSoon() {
     if (restoring) return;
+    if (!inUse()) { saveOnFocus = true; return; }   // v6.3.5: a copy not in use doesn't write the shared table now...
+    myEditSince = true;
     clearTimeout(tableTimer);
     tableTimer = setTimeout(() => {
       try {
