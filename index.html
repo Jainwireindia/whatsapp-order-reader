@@ -113,6 +113,7 @@
   .oea-btn.ghost:hover { background: var(--chip); color: var(--ink); }
   .oea-btn.tiny { padding:4px 9px; font-size:12.5px; }
   .oea-btn:disabled { opacity:0.5; cursor:not-allowed; }
+  .oea-btn.busy, .oea-btn.busy:disabled { opacity:1; cursor:progress; } .oea-btn.busy .oea-loading { border-color:rgba(255,255,255,.45); border-top-color:#fff; }
   .oea-list { list-style:none; margin:0; padding:0; }
   .oea-party-item { padding:9px 0; border-bottom:1px dashed var(--line); }
   .oea-party-item:last-child, .oea-list li:last-child { border-bottom:none; }
@@ -626,8 +627,8 @@
   let mode = 'text';
   let photoBase64 = null, photoMediaType = null;
   // ---- Tool version. Bump this on every released change so copies can be compared. ----
-  const TOOL_VERSION = 'v6.3.5';
-  const TOOL_VERSION_DATE = '2026-12-15';
+  const TOOL_VERSION = 'v6.3.6';
+  const TOOL_VERSION_DATE = '2026-12-19';
 
   const $ = id => document.getElementById(id);
 
@@ -3576,14 +3577,22 @@
     saveFile('needs-review-report-' + localISODate() + '.csv', new Blob(['\ufeff' + rows.join('\r\n')], { type: 'text/csv' }));
   }
 
+  // v6.3.6: the reading runs on the page's main thread, so the browser could not draw "Reading..." before it finished
+  // (2 s+ on a long paste) - nothing seemed to happen, and a second click made meanwhile was held back and read the
+  // order again once the button came back. Now the button itself shows a spinner, the screen is drawn before reading
+  // starts, and the button stays off a moment after, so a held-back click lands on a disabled button.
+  let reading = false;
   async function parseOrder() {
+    if (reading) return;
     const statusEl = $('oea-status');
     const date = $('oea-date').value || localISODate();
     if (mode === 'text' && !$('oea-text-input').value.trim()) { statusEl.textContent = 'Paste the order text first.'; statusEl.className='oea-status err'; return; }
     if (mode === 'photo' && !photoBase64 && !$('oea-photo-text').value.trim()) { statusEl.textContent = 'Upload a photo first.'; statusEl.className='oea-status err'; return; }
 
-    $('oea-parse-btn').disabled = true;
+    const btn = $('oea-parse-btn');
+    reading = true; btn.disabled = true; btn.classList.add('busy'); btn.innerHTML = '<span class="oea-loading"></span>Reading…';
     statusEl.innerHTML = '<span class="oea-loading"></span>Reading order...'; statusEl.className = 'oea-status';
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 40)));   // let the spinner show before the work starts
     try {
       let text = $('oea-text-input').value;
       if (mode === 'photo') {
@@ -3604,7 +3613,9 @@
     } catch (e) {
       console.error(e);
       statusEl.textContent = 'Something went wrong while reading: ' + errText(e) + '. Try again, or type the order manually.'; statusEl.className = 'oea-status err';
-    } finally { $('oea-parse-btn').disabled = false; }
+    } finally {
+      setTimeout(() => { btn.disabled = false; btn.classList.remove('busy'); btn.textContent = 'Read orders'; reading = false; }, 400);
+    }
   }
 
   function recompute(tr) {

@@ -1,4 +1,11 @@
-# Order to Sheet — handover (v5.12, 2026-12-01 · server v3)
+# Order to Sheet — handover (v6.3.6, 19-12-2026 · server v3)
+
+## v6.3.6 (19-12-2026) — Read orders shows it is working (built in the Logistics Desk chat)
+- Paul: after pressing Read orders nothing showed for 2 s+, so he pressed again.
+- Cause: `parseOrder` set the button disabled + "Reading order..." and read straight away on the main thread, so the browser never drew it; clicks made meanwhile were queued and ran once the button came back, reading the order again (test: 60-order paste, 3 clicks → first painted frame already "Read orders", 23 s for three reads).
+- Fix: `reading` guard; the button itself shows a spinner "Reading…" (`.oea-btn.busy`), `requestAnimationFrame` + 40 ms before reading so it is drawn, and the button comes back 400 ms after the end so a queued click lands on a disabled button. Same test: spinner in the first frame, one read (8.7 s).
+- Note: this file's older history stops at v5.12; v5.13 = v6.3 (renamed 02-12), v6.3.1-v6.3.5 are in the Logistics Desk handover / other chats.
+
 
 Single-file HTML tool `order-entry-tool.html` (Jain Wire Netting Corporation). Turns WhatsApp order text and photos into Google Sheet ledger rows, checked against the Master List.
 - Deliver only as a plain .html file (sent in chat as `index.html`, or saved straight into the repo folder when the PC is connected: D:\Github Repository\whatsapp-order-reader on the laptop, E:\Github Repositories\whatsapp-order-reader on the home PC; Paul pushes with GitHub Desktop). Working copy + this note: D:\Claude Projects\Whatsapp Order Reader.
